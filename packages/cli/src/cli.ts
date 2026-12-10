@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ALL_CLIENTS, FILE_CLIENTS, genericSnippets, register, registrations, unregister, type FileClient } from "./integrations.js";
+import { windowsSchedulerEntry } from "./entry.js";
 
 /** Read at runtime so `--version` always matches the installed package. */
 const PKG_VERSION: string = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
@@ -644,8 +645,8 @@ const schedule = program.command("schedule").description("periodic `doltap sync`
 schedule.command("install").description("install the periodic sync for this wiki (launchd, Task Scheduler or crontab); re-run after a Node or doltap upgrade").option("--every <minutes>", "interval (under 60, or a multiple of 60)", "10").action((o: { every: string }) => {
   try {
     const { cfg, json } = cfgFrom();
-    // Unix: launchd/cron run the `wiki` shim; Windows: schtasks runs node + this JS entry.
-    const bin = process.platform === "win32" ? fileURLToPath(import.meta.url) : process.argv[1];
+    // Unix: launchd/cron run the `wiki` shim; Windows: schtasks runs node + the bootstrap JS entry.
+    const bin = process.platform === "win32" ? windowsSchedulerEntry() : process.argv[1];
     const r = installSchedule(cfg, bin, Number(o.every));
     out(json, r, () => console.log(`${r.platform}: ${r.detail}`));
   } catch (e) { fail(e); }
