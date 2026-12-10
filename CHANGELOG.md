@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.14.1 (2026-12-10)
 
+- **Windows: the scheduled sync no longer flashes a console window.** The Task Scheduler opened a visible console for `sync.cmd` on every run; the task now starts it through `conhost.exe --headless`. Re-run `doltap schedule install` after upgrading (it re-creates the task with `schtasks /Create /F`, which needs no password)
+- Windows: the scheduled task runs the CLI's bootstrap (`main.js`) instead of `cli.js`, so `sync.log` no longer ends each run with node:sqlite's ExperimentalWarning
 - CI: pull requests run Linux on Node 22 and 24, macOS and Windows on Node 24; a push to main runs Linux only, since its squash-merged pull request already passed; every OS on both Node versions runs on demand and before each release, which now waits for that matrix. Prose-only changes (root Markdown, docs/ except the generated references, the showreel) skip CI. Windows runners keep temp files on the D: drive and turn off Defender's real-time scan
 - Publish: the registry check waits up to 10 minutes for a new version to show up
 

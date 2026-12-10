@@ -19,7 +19,7 @@ describe("Windows scheduled sync", () => {
   it("runs through a wrapper script in the state dir, so the task action is one quoted path", () => {
     const w = windowsSyncScript(cfg, "C:\\nvm\\v22\\node_modules\\doltap-wiki\\dist\\cli.js", "C:\\nvm4w\\nodejs\\node.exe");
     expect(w.script).toBe(join(cfg.stateDir, "sync.cmd"));
-    expect(w.taskRun).toBe(`"${w.script}"`);
+    expect(w.taskRun).toBe(`conhost.exe --headless "${w.script}"`);
     expect(w.content).toContain("@echo off");
     expect(w.content).toContain(`"C:\\nvm4w\\nodejs\\node.exe" "C:\\nvm\\v22\\node_modules\\doltap-wiki\\dist\\cli.js" --root "${cfg.root}" --agent scheduler sync >> "${join(cfg.stateDir, "logs", "sync.log")}" 2>&1`);
     expect(w.content.split("\n").filter((l) => l.includes("node.exe"))).toHaveLength(1);

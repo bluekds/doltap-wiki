@@ -126,13 +126,16 @@ function readCrontab(): string {
  * On Windows the task runs a one-line wrapper script in the state dir instead of a `cmd /c "..."` action:
  * the Task Scheduler read the nested quotes of the long inline command differently from a shell and the
  * task exited 1 before even opening the log. The `wiki` entry is a .cmd shim that schtasks cannot launch
- * reliably either, so the script runs `node <cli.js>` directly. `wikiBin` is the JS entry (process.argv[1]).
+ * reliably either, so the script runs `node <main.js>` directly. `wikiBin` is the CLI's bootstrap entry (main.js),
+ * which silences node:sqlite's ExperimentalWarning. The action starts the script through `conhost.exe --headless`:
+ * run directly, the Task Scheduler opens a visible console for the .cmd on every run. Re-creating the task with
+ * `schtasks /Create /F` needs no password, unlike `schtasks /Change`.
  */
 export function windowsSyncScript(cfg: WikiConfig, wikiBin: string, nodeExe = process.execPath): { script: string; taskRun: string; content: string } {
   const script = join(cfg.stateDir, "sync.cmd");
   const log = join(cfg.stateDir, "logs", "sync.log");
   const content = `@echo off\r\n"${nodeExe}" "${wikiBin}" --root "${cfg.root}" --agent scheduler sync >> "${log}" 2>&1\r\n`;
-  return { script, taskRun: `"${script}"`, content };
+  return { script, taskRun: `conhost.exe --headless "${script}"`, content };
 }
 
 /** `schtasks /Query /FO CSV /NH` prints TaskName, Next Run Time, Status without the localised labels of the LIST form. */
