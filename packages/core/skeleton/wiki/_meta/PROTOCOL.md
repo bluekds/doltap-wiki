@@ -131,11 +131,12 @@ sources:
 ## 5. Update rules
 
 - Edit existing pages **by section** (`wiki_patch_section`), not by overwriting the whole page. This minimizes conflicts with concurrent edits from other machines. An unknown heading is refused (the existing headings are listed) unless you pass `create: true`.
+- A section edit can leave the rest of the page behind. After `wiki_patch_section`, read the `review` in the result (the page's summary and headings) against what you wrote. If the summary or another section now says something different ("planned" after you recorded the deployment, an old version number), fix it in the same session: `wiki_set_meta` for the summary, another `wiki_patch_section` for the section.
 - Every read returns a `rev`. Pass it back as `base_rev` on `wiki_patch_section`, `wiki_set_meta` or `wiki_upsert`: the write is refused as stale when the page changed in between, so nobody's edit is lost silently. Re-read and retry.
 - Set `updated` to today whenever the content changes. Typo fixes are exempt.
 - When you find wrong content, fix it rather than deleting it, and leave a one-line note in "Pitfalls" or "Changelog" saying what was wrong and why.
 - When a page is no longer valid, do not delete it. Create or pick the replacement, then `wiki_deprecate` (`doltap deprecate`): it sets `confidence: deprecated` and `replaced_by`, and puts a banner with the link at the top of the body. A deprecated page without a replacement fails lint.
-- Promotion `draft` → `verified` requires that another session or another machine followed the page and it worked. Use `wiki_verify` (`doltap verify`) with that evidence; the tool records it in `sources` plus `verified_by` / `verified_on`, and refuses the session that created the page. A session is the MCP server process (stdio), the MCP session of one conversation (HTTP; the client name plus the day when the client sends no session id), or `DOLTAP_SESSION` / `CLAUDE_CODE_SESSION_ID` for the CLI.
+- Promotion `draft` → `verified` requires that another session or another machine followed the page and it worked. Use `wiki_verify` (`doltap verify`) with that evidence; the tool records it in `sources` plus `verified_by` / `verified_on`, and refuses the session that created the page. A session is the MCP server process (stdio), the MCP session of one conversation (HTTP; the client name plus the day when the client sends no session id), or `DOLTAP_SESSION` / `CLAUDE_CODE_SESSION_ID` for the CLI. A promotion needs a session id (MCP sets one; for the CLI set `DOLTAP_SESSION` or pass `--session`), so the record shows the verifier was not the author.
 
 ### Lifecycle
 

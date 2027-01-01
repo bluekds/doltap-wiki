@@ -1,6 +1,6 @@
 # CLI reference
 
-Generated from the command definitions by `npm run reference` (`doltap --reference`); do not edit by hand. `doltap` 0.14.1: 48 commands.
+Generated from the command definitions by `npm run reference` (`doltap --reference`); do not edit by hand. `doltap` 0.15.0: 48 commands.
 
 Doltap: shared knowledge base for AI agents. Global options apply to every command:
 
@@ -35,19 +35,19 @@ Doltap: shared knowledge base for AI agents. Global options apply to every comma
 - [`doltap history`](#doltap-history): commits that changed a page, newest first (who, when, which action, note)
 - [`doltap related`](#doltap-related): outlinks, backlinks, and pages sharing tags
 - [`doltap lint`](#doltap-lint): validate pages (exit 1 on errors)
-- [`doltap sync`](#doltap-sync): pull, push pending commits, reindex, refresh hub lists, report conflict files and broken pages
+- [`doltap sync`](#doltap-sync): pull, push pending commits, reindex, refresh hub lists, report conflict files and broken pages (exit 1 when the remote refuses the push)
 - [`doltap reindex`](#doltap-reindex): rebuild the local search index and _meta/index.md
 - [`doltap assets`](#doltap-assets): attachments under wiki/_assets/&lt;page id&gt;/
 - [`doltap assets list`](#doltap-assets-list): list attachments with the pages that link them (orphans flagged)
 - [`doltap assets add`](#doltap-assets-add): copy a file into wiki/_assets/&lt;id&gt;/, commit it, and print the markdown link to paste into the page
-- [`doltap audit`](#doltap-audit): report unreviewed, unreferenced, lingering-draft, orphan and deprecated-but-linked pages (uses stats from all hosts)
+- [`doltap audit`](#doltap-audit): report unreviewed, unreferenced, lingering-draft, often-read draft, stale-summary, hub-only, orphan and deprecated-but-linked pages (uses stats from all hosts)
 - [`doltap golden`](#doltap-golden): run the golden query set (default wiki/_meta/golden.json
 - [`doltap doctor`](#doltap-doctor): run every health check of the maintenance routine (repo, sync age, services, lint, tags, index, secrets, logs, integration)
 - [`doltap upgrade`](#doltap-upgrade): compare this wiki with the skeleton shipped in this version
 - [`doltap schedule`](#doltap-schedule): periodic `doltap sync` via launchd (macOS) or crontab
 - [`doltap schedule install`](#doltap-schedule-install): install the periodic sync for this wiki (launchd, Task Scheduler or crontab)
 - [`doltap schedule uninstall`](#doltap-schedule-uninstall): remove this wiki's periodic sync job (and a pre-0.10 global one)
-- [`doltap schedule status`](#doltap-schedule-status): whether the periodic sync job is installed and loaded, and its interval
+- [`doltap schedule status`](#doltap-schedule-status): whether the periodic sync job is installed and loaded, its interval, and commits it has not been able to push
 - [`doltap serve`](#doltap-serve): always-on HTTP MCP server for remote clients (claude.ai connectors, other machines)
 - [`doltap serve install`](#doltap-serve-install): install and (re)start the always-on HTTP MCP service for this wiki (macOS launchd
 - [`doltap serve uninstall`](#doltap-serve-uninstall): stop and remove this wiki's HTTP service (and a pre-0.10 global one)
@@ -207,7 +207,7 @@ replace or append one ## section of a page
 
 ### `doltap meta <id>`
 
-update frontmatter: --add-source, --add-tag, --title, --summary (promote with `doltap verify`, deprecate with `doltap deprecate`)
+update frontmatter: --add-source, --add-tag, --remove-tag, --title, --summary (promote with `doltap verify`, deprecate with `doltap deprecate`)
 
 | Argument | Required | Default | Description |
 |---|---|---|---|
@@ -218,7 +218,9 @@ update frontmatter: --add-source, --add-tag, --title, --summary (promote with `d
 | `--confidence <level>` | no |  | draft (demote); verified needs `doltap verify`, deprecated needs `doltap deprecate` |
 | `--add-source <s>` | no | `[]` | repeatable |
 | `--add-tag <t>` | no | `[]` | repeatable |
+| `--remove-tag <t>` | no | `[]` | repeatable; a page keeps at least one tag |
 | `--aliases <list>` | no |  | replace the aliases (comma-separated); "" removes them |
+| `--lint-ignore <rules>` | no |  | warnings this page switches off for itself (comma-separated: language, section-empty, asset-too-large, asset-type); "" clears |
 | `--title <text>` | no |  |  |
 | `--summary <text>` | no |  |  |
 | `--review-by <days|date|none>` | no |  | when to re-check the page against its sources (howto/reference); none clears it |
@@ -297,7 +299,11 @@ validate pages (exit 1 on errors)
 
 ### `doltap sync`
 
-pull, push pending commits, reindex, refresh hub lists, report conflict files and broken pages
+pull, push pending commits, reindex, refresh hub lists, report conflict files and broken pages (exit 1 when the remote refuses the push)
+
+| Option | Required | Default | Description |
+|---|---|---|---|
+| `--report-every <days>` | no |  | also write the audit report (audit, lint, golden) when the newest one in wiki/_meta/reports is this old; `doltap schedule install --report-every` sets it for the scheduled job |
 
 ### `doltap reindex`
 
@@ -332,14 +338,14 @@ copy a file into wiki/_assets/&lt;id&gt;/, commit it, and print the markdown lin
 
 ### `doltap audit`
 
-report unreviewed, unreferenced, lingering-draft, orphan and deprecated-but-linked pages (uses stats from all hosts); decisions/ and projects/ never age
+report unreviewed, unreferenced, lingering-draft, often-read draft, stale-summary, hub-only, orphan and deprecated-but-linked pages (uses stats from all hosts); decisions/ and projects/ never age
 
 | Option | Required | Default | Description |
 |---|---|---|---|
 | `--unreferenced-days <n>` | no | `"90"` | no reads within N days (howto, patterns, reference) |
 | `--review-days <n>` | no |  | override the per-category review window for pages without review_by (reference 180, howto 365) |
 | `--draft-days <n>` | no | `"30"` | draft created more than N days ago |
-| `--report` | no |  | also write the report to wiki/_meta/reports/&lt;date&gt;.md and commit it (the weekly pass reads it) |
+| `--report` | no |  | also write the report, with lint and golden results, to wiki/_meta/reports/&lt;date&gt;.md and commit it (the weekly pass reads it) |
 | `--keep <n>` | no | `"12"` | with --report: how many dated reports to keep |
 
 ### `doltap golden [file]`
@@ -382,6 +388,7 @@ install the periodic sync for this wiki (launchd, Task Scheduler or crontab); re
 | Option | Required | Default | Description |
 |---|---|---|---|
 | `--every <minutes>` | no | `"10"` | interval (under 60, or a multiple of 60) |
+| `--report-every <days>` | no |  | also write the audit report (audit, lint, golden) when the newest is this many days old; set it on one always-on machine |
 
 ### `doltap schedule uninstall`
 
@@ -389,7 +396,7 @@ remove this wiki's periodic sync job (and a pre-0.10 global one)
 
 ### `doltap schedule status`
 
-whether the periodic sync job is installed and loaded, and its interval
+whether the periodic sync job is installed and loaded, its interval, and commits it has not been able to push
 
 ### `doltap serve`
 

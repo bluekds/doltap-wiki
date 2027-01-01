@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.15.0 (2027-01-01)
+
+What a month of running one wiki on two machines and several agents showed was missing.
+
+- **A push the remote keeps refusing is no longer a one-line note.** The refusal and when it started are recorded; `doltap sync` prints `WARNING: N commit(s) not pushed since <date>: <error>` with what to do and exits 1, `doltap schedule status` shows the same line, and `doltap doctor` fails its `remote` check. GitHub's GH007 (a private commit email) names the fix: the noreply address. Commits that merely wait for an unreachable remote are reported after a day
+- **`doltap verify` / `wiki_verify` refuse to promote a draft without a session id.** The rule is that the verifier is not the author's session; an anonymous CLI call could not show that. Set `DOLTAP_SESSION` or pass `--session`. Re-checking a verified page is unchanged
+- **A section edit points the writer back at the rest of the page.** `wiki_patch_section` and `doltap patch` return `review`: the summary, the headings, and a note to fix whatever now disagrees; after three section edits with the summary untouched the note says to rewrite it. PROTOCOL.md says the same (run `doltap upgrade --apply` in an existing wiki)
+- **`doltap audit` lists what the weekly review looked for by hand**: verification candidates (howto, patterns and reference drafts read three times or more), summaries behind the page (five or more section edits since the summary was written) and pages linked only through a hub. `--report` also records lint and golden results
+- **The scheduled sync can write that report**: `doltap schedule install --report-every 7` (or `doltap sync --report-every 7`) on one always-on machine writes `wiki/_meta/reports/<date>.md` when the newest is that old, so the mechanical part of maintenance no longer needs an agent session
+- **Read stats are committed once a week per machine** instead of up to four times a day (`DOLTAP_STATS_HOURS`, default 168); stats commits were about half of a wiki's history
+- `lint_ignore` in a page's frontmatter switches off `language`, `section-empty`, `asset-too-large` or `asset-type` for that page (`doltap meta --lint-ignore language`, `wiki_set_meta lint_ignore`), for a page that must quote non-English UI labels. Errors cannot be ignored
+- `doltap meta --remove-tag` / `wiki_set_meta remove_tags` take a tag off a page (it keeps at least one)
+- `doltap tags add` without `--group` says the tag went under `other` and lists the groups; `wiki_add_tag` returns them
+
 ## 0.14.1 (2026-12-10)
 
 - **Windows: the scheduled sync no longer flashes a console window.** The Task Scheduler opened a visible console for `sync.cmd` on every run; the task now starts it through `conhost.exe --headless`. Re-run `doltap schedule install` after upgrading (it re-creates the task with `schtasks /Create /F`, which needs no password)

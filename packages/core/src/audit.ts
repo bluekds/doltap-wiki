@@ -3,7 +3,7 @@ import { readSafe, writeSafe } from "./safe.js";
 import { join } from "node:path";
 import { DURABLE_CATEGORIES, REVIEW_DEFAULT_DAYS, isCategoryHub, today, type WikiConfig } from "./config.js";
 import { WikiDb, type PageRow } from "./db.js";
-import { assertOnBranch, commitAndPush, commitMessage, listConflictFiles, readSyncState, writeSyncState, type SyncReport } from "./git.js";
+import { assertOnBranch, commitAndPush, commitMessage, listConflictFiles, readSyncState, sectionEditsSinceSummary, writeSyncState, type SyncReport } from "./git.js";
 import { withWriteLock, type LockOptions } from "./lock.js";
 import { loadTags } from "./tags.js";
 
@@ -36,9 +36,10 @@ export function collectHostStats(cfg: WikiConfig, db: WikiDb, windowDays = 90): 
 
 /**
  * Write this host's stats file and commit it when the counts changed and the last publish is older
- * than `minHours`. Called from `doltap sync`. Separate files per host never conflict.
+ * than `minHours` (cfg.statsHours, a week by default: the audit looks at a 90-day window, and a commit per
+ * host per day was most of the wiki's history). Called from `doltap sync`. Separate files per host never conflict.
  */
-export function publishHostStats(cfg: WikiConfig, db: WikiDb, report: SyncReport, minHours = 6, lock: LockOptions = {}): boolean {
+export function publishHostStats(cfg: WikiConfig, db: WikiDb, report: SyncReport, minHours = cfg.statsHours ?? 168, lock: LockOptions = {}): boolean {
   const state = readSyncState(cfg) as { lastStatsPublish?: string };
   const ageH = state.lastStatsPublish ? (Date.now() - Date.parse(state.lastStatsPublish)) / 3600000 : Infinity;
   if (ageH < minHours) return false;
@@ -83,6 +84,10 @@ export interface AuditOptions {
   reviewDays?: number | null;
   /** Drafts older than this (by `created`) are "lingering". */
   draftDays?: number;
+  /** A draft read at least this often in the window is a verification candidate. */
+  candidateReads?: number;
+  /** A page with at least this many section edits since its summary was written has a "summary behind the page". */
+  summaryEdits?: number;
 }
 
 export interface AuditEntry {
@@ -107,6 +112,12 @@ export interface AuditReport {
   /** Volatile pages whose `review_by` has passed, or without one, whose last verification/update exceeds the category window. */
   unreviewed: AuditEntry[];
   lingeringDrafts: AuditEntry[];
+  /** Drafts (outside decisions/ and projects/) that were read often: somebody followed them, so somebody can say whether they worked. Most read first. */
+  verifyCandidates: AuditEntry[];
+  /** Pages whose sections were edited repeatedly while the summary stayed as it was. */
+  staleSummaries: { id: string; edits: number }[];
+  /** Pages (outside projects/) that no page links and that link no page: reachable only through their hub list. */
+  hubOnly: string[];
   orphans: string[];
   deprecatedStillLinked: { id: string; linkedFrom: string[] }[];
   conflictFiles: string[];
@@ -158,7 +169,7 @@ function daysAgo(iso: string): number {
 }
 
 export function audit(cfg: WikiConfig, o: AuditOptions = {}): AuditReport {
-  const thresholds = { unreferencedDays: o.unreferencedDays ?? 90, reviewDays: o.reviewDays ?? null, draftDays: o.draftDays ?? 30 };
+  const thresholds = { unreferencedDays: o.unreferencedDays ?? 90, reviewDays: o.reviewDays ?? null, draftDays: o.draftDays ?? 30, candidateReads: o.candidateReads ?? 3, summaryEdits: o.summaryEdits ?? 5 };
   const todayIso = today();
   const db = new WikiDb(cfg);
   try {
@@ -198,6 +209,15 @@ export function audit(cfg: WikiConfig, o: AuditOptions = {}): AuditReport {
       return window !== undefined && daysAgo(e.verifiedOn ?? e.updated) > window;
     });
     const lingeringDrafts = active.filter((e) => e.confidence === "draft" && daysAgo(rowsById(rows, e.id).created) > thresholds.draftDays);
+    const verifyCandidates = volatile.filter((e) => e.confidence === "draft" && e.reads >= thresholds.candidateReads).sort((x, y) => y.reads - x.reads || x.id.localeCompare(y.id)).slice(0, 20);
+    const activeIds = new Set(active.map((e) => e.id));
+    const staleSummaries = [...sectionEditsSinceSummary(cfg)].filter(([id, n]) => n >= thresholds.summaryEdits && activeIds.has(id)).map(([id, edits]) => ({ id, edits })).sort((x, y) => y.edits - x.edits || x.id.localeCompare(y.id));
+    const isHub = (id: string) => id === "Home" || id.endsWith("/_index");
+    const outbound = new Map<string, string[]>();
+    for (const [dst, srcs] of inbound) for (const src of srcs) outbound.set(src, [...(outbound.get(src) ?? []), dst]);
+    const hubOnly = active
+      .filter((e) => e.category !== "projects" && !(inbound.get(e.id) ?? []).some((s) => !isHub(s)) && !(outbound.get(e.id) ?? []).some((d) => !isHub(d)))
+      .map((e) => e.id);
     const orphans = active.filter((e) => (inbound.get(e.id) ?? []).filter((s) => !s.endsWith("/_index")).length === 0 && (inbound.get(e.id) ?? []).length === 0).map((e) => e.id);
     const deprecatedStillLinked = entries
       .filter((e) => e.confidence === "deprecated")
@@ -212,6 +232,9 @@ export function audit(cfg: WikiConfig, o: AuditOptions = {}): AuditReport {
       unreferenced,
       unreviewed,
       lingeringDrafts,
+      verifyCandidates,
+      staleSummaries,
+      hubOnly,
       orphans,
       deprecatedStillLinked,
       conflictFiles: listConflictFiles(cfg),

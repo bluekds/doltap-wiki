@@ -101,7 +101,7 @@ const INSTRUCTIONS = `Doltap is a shared wiki for agents (howto, patterns, refer
 - Never write secret values (tokens, keys, passwords, connector URLs); record where the secret lives and how to load it. Internal hosts are fine.
 - English only. Tags only from wiki://tags (add one with wiki_add_tag). Hub lists are generated; do not edit them. Deprecate with wiki_deprecate, finish a conflict with wiki_resolve_conflict.`;
 
-const server = new McpServer({ name: "doltap", version: "0.14.1" }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: "doltap", version: "0.15.0" }, { instructions: INSTRUCTIONS });
 
 // ------------------------------------------------------------------ resources
 server.registerResource("protocol", "wiki://protocol", { title: "Doltap protocol", description: "Rules for reading, writing, and classifying wiki pages. Read before writing.", mimeType: "text/markdown" }, async (uri) => ({
@@ -242,7 +242,7 @@ server.registerTool(
   "wiki_patch_section",
   {
     title: "Edit one section of a page",
-    description: "Replace or append the content of one ## section. Preferred way to update existing pages (minimizes conflicts with other machines). Use mode=append to add a pitfall or note without rewriting the section. An unknown heading is an error (the existing headings are listed) unless create=true. Bumps `updated` unless touch=false.",
+    description: "Replace or append the content of one ## section. Preferred way to update existing pages (minimizes conflicts with other machines). Use mode=append to add a pitfall or note without rewriting the section. The result's `review` gives the page's summary and headings: check them against what you wrote and fix, in the same session, whatever now disagrees (a summary or overview that still says \"planned\" after you recorded the deployment). An unknown heading is an error (the existing headings are listed) unless create=true. Bumps `updated` unless touch=false.",
     inputSchema: {
       id: PageId,
       section: Short.describe("Existing ## heading such as Pitfalls (case-insensitive)"),
@@ -258,7 +258,7 @@ server.registerTool(
       const ro = readOnly(); if (ro) return ro;
       const r = await locked(() => patchSection(cfg, { id: a.id, section: a.section, content: a.content, mode: a.mode, touch: a.touch, create: a.create, baseRev: a.base_rev }));
       if (r.refused) return { isError: true as const, ...text({ refused: r.refused, issues: r.issues }) };
-      return text({ id: r.id, rev: r.rev, warnings: r.issues, pushed: r.sync.pushed, notes: r.sync.messages, conflicts: r.sync.conflicts });
+      return text({ id: r.id, rev: r.rev, warnings: r.issues, pushed: r.sync.pushed, notes: r.sync.messages, conflicts: r.sync.conflicts, review: r.review });
     } catch (e) { return errorText(e); }
   },
 );
@@ -267,12 +267,14 @@ server.registerTool(
   "wiki_set_meta",
   {
     title: "Update page frontmatter",
-    description: "Add sources or tags, fix title/summary, or set review_by (the date a howto/reference page should be re-checked). To promote use wiki_verify; to deprecate use wiki_deprecate (confidence here is limited to draft).",
+    description: "Add or remove tags, add sources, fix title/summary, or set review_by (the date a howto/reference page should be re-checked). To promote use wiki_verify; to deprecate use wiki_deprecate (confidence here is limited to draft).",
     inputSchema: {
       id: PageId,
       confidence: z.enum(["draft"]).optional().describe("Only draft; verified and deprecated have dedicated tools"),
       add_sources: z.array(Text).max(100).default([]),
       add_tags: z.array(Short).max(50).default([]),
+      remove_tags: z.array(Short).max(50).default([]).describe("Tags to take off the page; it keeps at least one"),
+      lint_ignore: z.array(z.enum(["language", "section-empty", "asset-too-large", "asset-type"])).max(4).optional().describe("Warnings this page switches off for itself, e.g. language on a page that must quote non-English UI labels; [] clears"),
       aliases: z.array(z.string().max(80)).max(20).optional().describe("Replace the page's aliases (other names searched like the title); [] removes them"),
       title: Short.optional(),
       summary: z.string().max(200).optional(),
@@ -283,7 +285,7 @@ server.registerTool(
   async (a) => {
     try {
       const ro = readOnly(); if (ro) return ro;
-      const r = await locked(() => patchMeta(cfg, { id: a.id, confidence: a.confidence, addSources: a.add_sources, addTags: a.add_tags, aliases: a.aliases, title: a.title, summary: a.summary, reviewBy: a.review_by, baseRev: a.base_rev }));
+      const r = await locked(() => patchMeta(cfg, { id: a.id, confidence: a.confidence, addSources: a.add_sources, addTags: a.add_tags, removeTags: a.remove_tags, lintIgnore: a.lint_ignore, aliases: a.aliases, title: a.title, summary: a.summary, reviewBy: a.review_by, baseRev: a.base_rev }));
       if (r.refused) return { isError: true as const, ...text({ refused: r.refused, issues: r.issues }) };
       return text({ id: r.id, rev: r.rev, warnings: r.issues, pushed: r.sync.pushed, notes: r.sync.messages });
     } catch (e) { return errorText(e); }
@@ -352,7 +354,7 @@ server.registerTool(
     try {
       const ro = readOnly(); if (ro) return ro;
       const r = await locked(() => addTag(cfg, { tag: a.tag, description: a.description, group: a.group }));
-      return text({ tag: r.tag, group: r.group, pushed: r.sync.pushed, notes: r.sync.messages });
+      return text({ tag: r.tag, group: r.group, groups: [...new Set(loadTags(cfg).map((t) => t.group))], pushed: r.sync.pushed, notes: r.sync.messages });
     } catch (e) { return errorText(e); }
   },
 );

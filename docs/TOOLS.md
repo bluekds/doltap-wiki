@@ -1,6 +1,6 @@
 # MCP tool reference
 
-Generated from the server's zod schemas by `npm run reference` (`doltap-mcp --reference`); do not edit by hand. Server `doltap` 0.14.1: 16 tools, 3 resources.
+Generated from the server's zod schemas by `npm run reference` (`doltap-mcp --reference`); do not edit by hand. Server `doltap` 0.15.0: 16 tools, 3 resources.
 
 ## Server instructions
 
@@ -153,7 +153,7 @@ Rules: body must follow the category template sections (get it with wiki_templat
 
 **Edit one section of a page** (writes)
 
-Replace or append the content of one ## section. Preferred way to update existing pages (minimizes conflicts with other machines). Use mode=append to add a pitfall or note without rewriting the section. An unknown heading is an error (the existing headings are listed) unless create=true. Bumps `updated` unless touch=false.
+Replace or append the content of one ## section. Preferred way to update existing pages (minimizes conflicts with other machines). Use mode=append to add a pitfall or note without rewriting the section. The result's `review` gives the page's summary and headings: check them against what you wrote and fix, in the same session, whatever now disagrees (a summary or overview that still says "planned" after you recorded the deployment). An unknown heading is an error (the existing headings are listed) unless create=true. Bumps `updated` unless touch=false.
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
@@ -169,7 +169,7 @@ Replace or append the content of one ## section. Preferred way to update existin
 
 **Update page frontmatter** (writes)
 
-Add sources or tags, fix title/summary, or set review_by (the date a howto/reference page should be re-checked). To promote use wiki_verify; to deprecate use wiki_deprecate (confidence here is limited to draft).
+Add or remove tags, add sources, fix title/summary, or set review_by (the date a howto/reference page should be re-checked). To promote use wiki_verify; to deprecate use wiki_deprecate (confidence here is limited to draft).
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
@@ -177,6 +177,8 @@ Add sources or tags, fix title/summary, or set review_by (the date a howto/refer
 | `confidence` | enum | no |  | Only draft; verified and deprecated have dedicated tools (one of `draft`) |
 | `add_sources` | string[] | no | `[]` |  |
 | `add_tags` | string[] | no | `[]` |  |
+| `remove_tags` | string[] | no | `[]` | Tags to take off the page; it keeps at least one |
+| `lint_ignore` | enum[] | no |  | Warnings this page switches off for itself, e.g. language on a page that must quote non-English UI labels; [] clears (items one of `language`, `section-empty`, `asset-too-large`, `asset-type`) |
 | `aliases` | string[] | no |  | Replace the page's aliases (other names searched like the title); [] removes them |
 | `title` | string | no |  | (at most 200 chars) |
 | `summary` | string | no |  | (at most 200 chars) |
