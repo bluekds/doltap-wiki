@@ -34,6 +34,13 @@ export function buildLintContext(cfg: WikiConfig, allIds: Set<string>, inbound: 
   return { allowedTags: allowedTagSet(cfg), allIds, deprecatedIds, inbound, requiredSections: req, wikiDir: cfg.wikiDir };
 }
 
+/**
+ * Warnings a page may switch off for itself with `lint_ignore` in its frontmatter: checks that are right in
+ * general and wrong for one page (a howto that must quote a localized installer's button labels). Errors, and
+ * warnings about the page's place in the wiki (orphan, review-due), are not on the list.
+ */
+export const IGNORABLE_RULES = ["language", "section-empty", "asset-too-large", "asset-type"] as const;
+
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
@@ -141,7 +148,14 @@ export function lintPage(page: Page, ctx: LintContext): LintIssue[] {
   const nonLatin = (page.raw.match(/[ㄱ-힝぀-ヿ一-鿿]/g) ?? []).length;
   if (nonLatin > 20) warn("language", `${nonLatin} CJK characters found; wiki content must be English`);
 
-  return issues;
+  const ignore = m.lint_ignore;
+  if (ignore === undefined) return issues;
+  const ok = Array.isArray(ignore) && ignore.every((r) => (IGNORABLE_RULES as readonly string[]).includes(r as string));
+  if (!ok) {
+    warn("lint-ignore-invalid", `lint_ignore may only list ${IGNORABLE_RULES.join(", ")}; it is not applied until it does`);
+    return issues;
+  }
+  return issues.filter((i) => i.level !== "warning" || !(ignore as string[]).includes(i.rule));
 }
 
 export function hasErrors(issues: LintIssue[]): boolean {

@@ -90,6 +90,10 @@ export interface SyncState {
   pendingPush?: boolean;
   /** When the remote was last found unreachable; writes skip the remote for cfg.autoPullMinutes after it. Cleared by any successful pull or push. */
   lastOffline?: string | null;
+  /** The remote's last refusal of a push (authentication, a rejected commit), until a push goes through. */
+  pushError?: string | null;
+  /** When the current run of refused pushes started. */
+  pushFailingSince?: string | null;
 }
 
 function statePath(cfg: WikiConfig): string {
@@ -131,6 +135,8 @@ function reportRemoteFailure(cfg: WikiConfig, report: SyncReport, verb: string, 
   if (err) {
     report.remoteError = err;
     report.messages.push(`remote error: ${err} (${verb} skipped, commit saved locally)`);
+    // Keep the first failure's time: "not pushed for two days" is what makes somebody look.
+    if (verb === "push") writeSyncState(cfg, { pushError: err, pushFailingSince: readSyncState(cfg).pushFailingSince ?? new Date().toISOString() });
     return true;
   }
   if (looksOffline(stderr)) {
@@ -330,7 +336,7 @@ export function commitAndPush(cfg: WikiConfig, paths: string[], message: string,
     const res = git(cfg, ["push", "--quiet"], { allowFail: true, timeoutMs: cfg.remoteTimeoutMs });
     if (res.ok) {
       report.pushed = true;
-      writeSyncState(cfg, { pendingPush: false, lastOffline: null });
+      writeSyncState(cfg, { pendingPush: false, lastOffline: null, pushError: null, pushFailingSince: null });
       return report;
     }
     if (reportRemoteFailure(cfg, report, "push", res.stderr)) {
@@ -369,7 +375,7 @@ export function pushPending(cfg: WikiConfig, report: SyncReport = emptyReport())
   const res = git(cfg, ["push", "--quiet"], { allowFail: true, timeoutMs: cfg.remoteTimeoutMs });
   if (res.ok) {
     report.pushed = true;
-    writeSyncState(cfg, { pendingPush: false, lastOffline: null });
+    writeSyncState(cfg, { pendingPush: false, lastOffline: null, pushError: null, pushFailingSince: null });
   } else if (!reportRemoteFailure(cfg, report, "push", res.stderr)) report.messages.push(redactCredentials(`push failed: ${res.stderr}`));
   return report;
 }
@@ -401,7 +407,7 @@ export async function pushPendingAsync(cfg: WikiConfig): Promise<SyncReport> {
       report.pushed = true;
       // A commit made while the push ran is still ahead: leave it pending for the next pass.
       const left = git(cfg, ["rev-list", "--count", "@{u}..HEAD"], { allowFail: true });
-      writeSyncState(cfg, { pendingPush: left.ok && left.stdout !== "0", lastOffline: null });
+      writeSyncState(cfg, { pendingPush: left.ok && left.stdout !== "0", lastOffline: null, pushError: null, pushFailingSince: null });
       return report;
     }
     if (reportRemoteFailure(cfg, report, "push", res.stderr)) return report;
@@ -412,12 +418,53 @@ export async function pushPendingAsync(cfg: WikiConfig): Promise<SyncReport> {
   return report;
 }
 
+export interface Unpushed {
+  /** Commits on this clone the remote does not have (as of the last fetch). */
+  count: number;
+  /** Commit date of the oldest of them (ISO), null when there are none. */
+  oldest: string | null;
+  /** The remote's last refusal, when pushes are being refused rather than merely waiting. */
+  error: string | null;
+  /** When the refusals started (ISO). */
+  since: string | null;
+}
+
+/** What this clone has not delivered, and why. Read-only; nothing is fetched. */
+export function unpushed(cfg: WikiConfig): Unpushed {
+  const none: Unpushed = { count: 0, oldest: null, error: null, since: null };
+  if (!isRepo(cfg) || !hasRemote(cfg)) return none;
+  const log = git(cfg, ["log", "--format=%cI", "@{u}..HEAD"], { allowFail: true });
+  const dates = log.ok ? log.stdout.split("\n").filter(Boolean) : [];
+  if (!dates.length) return none;
+  const st = readSyncState(cfg);
+  return { count: dates.length, oldest: dates[dates.length - 1], error: st.pushError ?? null, since: st.pushFailingSince ?? null };
+}
+
+/** What to do about a refused push, for the errors whose fix is not obvious from the remote's own words. */
+export function pushErrorHint(error: string): string {
+  if (/GH007/i.test(error)) return "GitHub refuses the commit email: set this clone's user.email to your GitHub noreply address (git config user.email <id>+<login>@users.noreply.github.com), re-author the unpushed commits with it, then doltap sync";
+  if (/permission denied|authentication failed|could not read username|invalid username or password|40[13]/i.test(error)) return "fix this machine's git credentials for the remote, then doltap sync";
+  return "fix what the remote reports, then doltap sync";
+}
+
+/** One line for sync, doctor and `schedule status`; null when nothing is stuck. */
+export function unpushedWarning(u: Unpushed): string | null {
+  if (!u.count) return null;
+  const hours = u.oldest ? (Date.now() - Date.parse(u.oldest)) / 3600000 : 0;
+  // Commits waiting for an unreachable remote are normal for a while; a refusal never fixes itself.
+  if (!u.error && hours < 24) return null;
+  const since = (u.since ?? u.oldest ?? "").slice(0, 10);
+  return `${u.count} commit(s) not pushed${since ? ` since ${since}` : ""}${u.error ? `: ${u.error}; ${pushErrorHint(u.error)}` : "; other machines do not see them until a push goes through (doltap sync)"}`;
+}
+
 /** Full sync: pull (resolving conflicts) then push anything pending. Always tries the remote, even during a backoff. */
 export function syncAll(cfg: WikiConfig): SyncReport {
   return withWriteLock(cfg, () => {
     const report = emptyReport();
     pull(cfg, report, { force: true });
     pushPending(cfg, report);
+    const stuck = report.pushed ? null : unpushedWarning(unpushed(cfg));
+    if (stuck) report.messages.push(`WARNING: ${stuck}`);
     const tracked = trackedStateFiles(cfg);
     if (tracked.length) report.messages.push(`WARNING: ${trackedStateWarning(cfg, tracked)}`);
     for (const w of obsidianWarnings(cfg)) report.messages.push(`WARNING: ${w}`);
@@ -479,6 +526,29 @@ export function maybeAutoPull(cfg: WikiConfig): SyncReport {
   const r = withWriteLockIfFree(cfg, () => pull(cfg, report));
   if (!r.ran) report.messages.push("auto-pull skipped: another doltap write is in progress");
   return report;
+}
+
+/**
+ * For each page, how many section edits (`wiki: update <id>` with a `section:` note) were committed since its
+ * summary was last written (created, rewritten, restored, or `meta: … summary`). Read from doltap's own
+ * commit messages in one `git log`; edits made by hand in an editor are not counted either way.
+ */
+export function sectionEditsSinceSummary(cfg: WikiConfig, id?: string): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!isRepo(cfg)) return out;
+  const spec = id ? `wiki/${id}.md` : "wiki";
+  const log = git(cfg, ["log", "--format=%x1e%s%x1f%b", "--", spec], { allowFail: true, timeoutMs: 60000 });
+  if (!log.ok) return out;
+  const done = new Set<string>();
+  for (const entry of log.stdout.split("\x1e")) {
+    const [subject, body = ""] = entry.split("\x1f");
+    const m = /^wiki: ([a-z-]+(?: conflict)?) (\S+)/.exec(subject ?? "");
+    if (!m || done.has(m[2])) continue;
+    const [, action, page] = m;
+    if (action === "update" && /^section: /m.test(body)) out.set(page, (out.get(page) ?? 0) + 1);
+    else if (action !== "update" || /^meta: .*\bsummary\b/m.test(body)) done.add(page);
+  }
+  return out;
 }
 
 /** Conflict files currently present in the working tree. */

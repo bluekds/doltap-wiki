@@ -22,6 +22,8 @@ export interface PageMeta {
   verified_on?: string;
   verified_by?: string;
   replaced_by?: string;
+  /** Lint warnings this page switches off for itself (see IGNORABLE_RULES). Absent when empty. */
+  lint_ignore?: string[];
   [extra: string]: unknown;
 }
 

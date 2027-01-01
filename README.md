@@ -157,7 +157,7 @@ doltap audit [--unreferenced-days 90] [--review-days <n>] [--draft-days 30] [--r
 doltap golden [file]                      # wiki/_meta/golden.json의 쿼리마다 기대 페이지가 1위인지; 아니면 exit 1
 doltap doctor [--healthz <url>] [--no-services] [--quiet]   # 유지보수 점검 전부: 실패가 있으면 exit 1
 doltap upgrade [--diff] [--apply]         # 설치된 버전의 스켈레톤과 비교; 설정·템플릿 갱신, PROTOCOL은 diff만
-doltap schedule install [--every <분>] [--force]|status|uninstall  # 주기적 sync (--every는 60 미만이거나 60의 배수; --force는 다른 위키용으로 설치된 작업을 교체)
+doltap schedule install [--every <분>] [--report-every <일>] [--force]|status|uninstall  # 주기적 sync (--report-every는 상시 켜 둔 머신 한 대에서 audit·lint·golden 보고서를 그 주기로 작성; status는 밀린 push도 표시; --every는 60 미만이거나 60의 배수; --force는 다른 위키용으로 설치된 작업을 교체)
 doltap serve install [--show-url]|status|uninstall|token [--rotate] [--quiet]   # 상시 HTTP MCP 서비스
 doltap serve client add <name> [--read-only] [--expires <days|date>] | list | extend <name> --expires … | remove <name>   # 이름 붙은 토큰: commit에 이름이 남음
 doltap serve calls [--since 7] [-n 20]      # 어느 클라이언트가 어떤 도구를 불렀는지 (<상태 디렉토리>/logs/http-calls.log)
@@ -168,7 +168,7 @@ doltap integrations install|uninstall|status claude|codex|cursor|antigravity|gem
 
 `doltap doctor`는 관리자 루틴의 시작 점검(저장소 상태, 스케줄러와 HTTP 서비스, 마지막 pull 시각, tags.yaml, lint, 색인, 토큰 파일 권한, 로그 크기, 설치된 skill 버전)을 한 번에 돌리고 고칠 명령을 함께 보여 줍니다. 읽기 전용입니다.
 
-`doltap audit`는 모든 머신의 읽기 통계(`wiki/_meta/stats/<host>.json`, sync가 6시간에 한 번 발행)를 합쳐서 재검토가 밀린 페이지(unreviewed: `review_by`가 지났거나, 없으면 reference 180일·howto 365일 안에 재검증이 없는 페이지), 아무도 읽지 않는 페이지(unreferenced: 폐기 목록이 아니라 허브 항목·제목·태그를 손볼 발견성 점검), 오래 머문 draft, 고아 페이지, 아직 링크되는 deprecated 페이지, 충돌 파일을 보고합니다. `decisions/`와 `projects/`는 나이로는 어떤 목록에도 오르지 않습니다. 이 머신의 검색 로그(`.doltap/index.sqlite`에만 남고 git에는 올라가지 않음)에서 검색 직후 15분 안에 연 페이지가 1위가 아니었던 쿼리도 함께 보여 줍니다. 제목이나 요약을 고치거나 페이지를 추가할 단서입니다.
+`doltap audit`는 모든 머신의 읽기 통계(`wiki/_meta/stats/<host>.json`, sync가 머신당 주 1회 발행, `DOLTAP_STATS_HOURS`로 조정)를 합쳐서 재검토가 밀린 페이지(unreviewed: `review_by`가 지났거나, 없으면 reference 180일·howto 365일 안에 재검증이 없는 페이지), 아무도 읽지 않는 페이지(unreferenced: 폐기 목록이 아니라 허브 항목·제목·태그를 손볼 발견성 점검), 오래 머문 draft, 자주 읽힌 draft(검증 후보), 섹션만 여러 번 고치고 요약은 그대로인 페이지, 허브로만 연결된 페이지, 고아 페이지, 아직 링크되는 deprecated 페이지, 충돌 파일을 보고합니다. `decisions/`와 `projects/`는 나이로는 어떤 목록에도 오르지 않습니다. 이 머신의 검색 로그(`.doltap/index.sqlite`에만 남고 git에는 올라가지 않음)에서 검색 직후 15분 안에 연 페이지가 1위가 아니었던 쿼리도 함께 보여 줍니다. 제목이나 요약을 고치거나 페이지를 추가할 단서입니다.
 
 검색 순위는 FTS5 bm25(제목·요약·태그를 본문보다 가중)에 작은 계수를 곱합니다. verified ×1.1, deprecated는 ×0.5에 항상 마지막, 30일 안에 만들거나 검증한 페이지 ×1.05(오래됐다고 감점하지는 않고, decisions/projects에는 적용하지 않음), 쿼리 단어가 제목에 있으면 최대 ×1.15. 계수는 근소한 차이만 가르고 명확한 텍스트 일치를 뒤집지 않습니다. `wiki/_meta/golden.json`에 `[{"query", "expect"}]`를 두면 `doltap golden`이 기대 페이지가 1위인지 확인합니다.
 

@@ -131,10 +131,15 @@ function readCrontab(): string {
  * run directly, the Task Scheduler opens a visible console for the .cmd on every run. Re-creating the task with
  * `schtasks /Create /F` needs no password, unlike `schtasks /Change`.
  */
-export function windowsSyncScript(cfg: WikiConfig, wikiBin: string, nodeExe = process.execPath): { script: string; taskRun: string; content: string } {
+/** Arguments of the scheduled job after the CLI entry. `reportEveryDays` makes the job also write the audit report when the newest one is that old. */
+export function syncJobArgs(cfg: WikiConfig, reportEveryDays?: number): string[] {
+  return ["--root", cfg.root, "--agent", "scheduler", "sync", ...(reportEveryDays && reportEveryDays > 0 ? ["--report-every", String(reportEveryDays)] : [])];
+}
+
+export function windowsSyncScript(cfg: WikiConfig, wikiBin: string, nodeExe = process.execPath, reportEveryDays?: number): { script: string; taskRun: string; content: string } {
   const script = join(cfg.stateDir, "sync.cmd");
   const log = join(cfg.stateDir, "logs", "sync.log");
-  const content = `@echo off\r\n"${nodeExe}" "${wikiBin}" --root "${cfg.root}" --agent scheduler sync >> "${log}" 2>&1\r\n`;
+  const content = `@echo off\r\n"${nodeExe}" "${wikiBin}" --root "${cfg.root}" --agent scheduler sync${reportEveryDays && reportEveryDays > 0 ? ` --report-every ${reportEveryDays}` : ""} >> "${log}" 2>&1\r\n`;
   return { script, taskRun: `conhost.exe --headless "${script}"`, content };
 }
 
@@ -187,21 +192,22 @@ export function cronStep(intervalMinutes: number): string {
 }
 
 /** Install a periodic `doltap sync` (launchd on macOS, Task Scheduler on Windows, crontab elsewhere). A job left by doltap 0.x under the global name is removed. */
-export function installSchedule(cfg: WikiConfig, wikiBin: string, intervalMinutes = 10): ScheduleResult {
+export function installSchedule(cfg: WikiConfig, wikiBin: string, intervalMinutes = 10, reportEveryDays?: number): ScheduleResult {
+  const report = reportEveryDays && reportEveryDays > 0 ? `; writes the audit report every ${reportEveryDays} day(s)` : "";
   const logDir = join(cfg.stateDir, "logs");
   mkdirSync(logDir, { recursive: true });
   const labels = serviceLabels(cfg);
   if (platform() === "win32") {
     for (const l of labels.legacy) { try { execFileSync("schtasks", ["/Delete", "/F", "/TN", l.task], { stdio: "ignore" }); } catch { /* none */ } }
-    const w = windowsSyncScript(cfg, wikiBin);
+    const w = windowsSyncScript(cfg, wikiBin, process.execPath, reportEveryDays);
     writeFileSync(w.script, w.content);
     execFileSync("schtasks", ["/Create", "/F", "/SC", "MINUTE", "/MO", String(intervalMinutes), "/TN", labels.task, "/TR", w.taskRun], { stdio: "ignore" });
-    return { platform: "schtasks", installed: true, detail: `task ${labels.task} every ${intervalMinutes} min (runs ${w.script}); logs in ${logDir}` };
+    return { platform: "schtasks", installed: true, detail: `task ${labels.task} every ${intervalMinutes} min (runs ${w.script})${report}; logs in ${logDir}` };
   }
   if (platform() === "darwin") {
     const plist = launchdPlist({
       label: labels.sync,
-      program: [stableNodePath(), wikiBin, "--root", cfg.root, "--agent", "scheduler", "sync"],
+      program: [stableNodePath(), wikiBin, ...syncJobArgs(cfg, reportEveryDays)],
       startInterval: intervalMinutes * 60,
       stdout: join(logDir, "sync.log"),
       stderr: join(logDir, "sync.err"),
@@ -212,10 +218,10 @@ export function installSchedule(cfg: WikiConfig, wikiBin: string, intervalMinute
     dropPlist(p);
     writeFileSync(p, plist);
     execFileSync("launchctl", ["load", p], { stdio: "ignore" });
-    return { platform: "launchd", installed: true, detail: `${p} every ${intervalMinutes} min; logs in ${logDir}` };
+    return { platform: "launchd", installed: true, detail: `${p} every ${intervalMinutes} min${report}; logs in ${logDir}` };
   }
   const q = (v: string) => `'${v.replace(/'/g, "'\\''")}'`;
-  const line = `${cronStep(intervalMinutes)} ${q(stableNodePath())} ${q(wikiBin)} --root ${q(cfg.root)} --agent scheduler sync >> ${q(join(logDir, "sync.log"))} 2>&1 ${labels.cronMarker}`;
+  const line = `${cronStep(intervalMinutes)} ${q(stableNodePath())} ${q(wikiBin)} ${syncJobArgs(cfg, reportEveryDays).map(q).join(" ")} >> ${q(join(logDir, "sync.log"))} 2>&1 ${labels.cronMarker}`;
   const current = readCrontab();
   const mine = [labels, ...labels.legacy].map((n) => cronLine(current, n.cronMarker));
   const kept = current.split("\n").filter((l) => l && !mine.includes(l));

@@ -3,7 +3,7 @@ import { platform } from "node:os";
 import { join, relative } from "node:path";
 import type { WikiConfig } from "./config.js";
 import { WikiDb } from "./db.js";
-import { git, hasRemote, isRepo, listConflictFiles, obsidianWarnings, readSyncState, remoteBackoffMinutes, trackedStateFiles } from "./git.js";
+import { git, hasRemote, isRepo, listConflictFiles, obsidianWarnings, pushErrorHint, readSyncState, remoteBackoffMinutes, trackedStateFiles, unpushed, unpushedWarning } from "./git.js";
 import { DEFAULT_LOG_MAX_BYTES, listLogs } from "./logs.js";
 import { httpServiceStatus, scheduleStatus } from "./schedule.js";
 import { loadTags, tagsPath } from "./tags.js";
@@ -87,7 +87,11 @@ function repoChecks(cfg: WikiConfig, checks: DoctorCheck[]): void {
     if (!counts.ok) checks.push({ name: "remote", status: "warn", detail: "no upstream branch configured", fix: "git push -u origin main" });
     else {
       const [behind, ahead] = counts.stdout.split(/\s+/).map(Number);
-      if (ahead > 0 || st.pendingPush) checks.push({ name: "remote", status: "warn", detail: `${ahead} commit(s) not pushed${st.pendingPush ? " (pending push recorded)" : ""}`, fix: "doltap sync" });
+      const u = unpushed(cfg);
+      const stuck = unpushedWarning(u);
+      // A refused push, or commits a day old: other machines are not getting this one's writes.
+      if (ahead > 0 && stuck) checks.push({ name: "remote", status: "fail", detail: stuck.split("; ")[0], fix: u.error ? pushErrorHint(u.error) : "doltap sync" });
+      else if (ahead > 0 || st.pendingPush) checks.push({ name: "remote", status: "warn", detail: `${ahead} commit(s) not pushed${st.pendingPush ? " (pending push recorded)" : ""}`, fix: "doltap sync" });
       else if (behind > 0) checks.push({ name: "remote", status: "warn", detail: `${behind} fetched commit(s) not applied`, fix: "doltap sync" });
       else checks.push({ name: "remote", status: "ok", detail: "in sync with upstream (as of the last pull)" });
     }

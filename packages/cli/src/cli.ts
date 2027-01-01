@@ -46,6 +46,10 @@ import {
   audit,
   listAssets,
   writeAuditReport,
+  collectChecks,
+  reportDue,
+  unpushed,
+  unpushedWarning,
   isCategoryHub,
   installSchedule,
   installHttpService,
@@ -260,7 +264,12 @@ tagsCmd.command("add <tag> <description...>").description("add a tag to _meta/ta
   try {
     const { cfg, json } = cfgFrom();
     const r = addTag(cfg, { tag, description: description.join(" "), group: o.group });
-    out(json, r, () => { console.log(`added tag ${r.tag} (${r.group})`); for (const n of syncNotes(r.sync)) console.log(`note: ${n}`); });
+    const groups = [...new Set(loadTags(cfg).map((t) => t.group))];
+    out(json, { ...r, groups }, () => {
+      console.log(`added tag ${r.tag} (${r.group})`);
+      if (!o.group) console.log(`note: no --group given, so it went under "other"; groups: ${groups.join(", ")} (to move it: doltap tags remove ${r.tag}, then add it again with --group)`);
+      for (const n of syncNotes(r.sync)) console.log(`note: ${n}`);
+    });
   } catch (e) { fail(e); }
 });
 tagsCmd.command("remove <tag>").description("remove a tag that no page uses").action((tag: string) => {
@@ -333,6 +342,7 @@ program
         console.log(`updated ${r.id} ## ${o.section}`);
         printIssues(r.issues);
         for (const n of syncNotes(r.sync)) console.log(`note: ${n}`);
+        if (r.review) { console.log(`summary: ${r.review.summary}`); console.log(`review: ${r.review.note}`); }
       });
       if (r.refused) process.exitCode = 2;
     } catch (e) { fail(e); }
@@ -341,19 +351,21 @@ program
 // ---------------------------------------------------------------- meta (promote / deprecate / retag)
 program
   .command("meta <id>")
-  .description("update frontmatter: --add-source, --add-tag, --title, --summary (promote with `doltap verify`, deprecate with `doltap deprecate`)")
+  .description("update frontmatter: --add-source, --add-tag, --remove-tag, --title, --summary (promote with `doltap verify`, deprecate with `doltap deprecate`)")
   .option("--confidence <level>", "draft (demote); verified needs `doltap verify`, deprecated needs `doltap deprecate`")
   .option("--add-source <s>", "repeatable", (v: string, acc: string[]) => [...acc, v], [] as string[])
   .option("--add-tag <t>", "repeatable", (v: string, acc: string[]) => [...acc, v], [] as string[])
+  .option("--remove-tag <t>", "repeatable; a page keeps at least one tag", (v: string, acc: string[]) => [...acc, v], [] as string[])
   .option("--aliases <list>", "replace the aliases (comma-separated); \"\" removes them")
+  .option("--lint-ignore <rules>", "warnings this page switches off for itself (comma-separated: language, section-empty, asset-too-large, asset-type); \"\" clears")
   .option("--title <text>")
   .option("--summary <text>")
   .option("--review-by <days|date|none>", "when to re-check the page against its sources (howto/reference); none clears it")
   .option("--base-rev <rev>", "rev shown by `doltap get`; refused if the page changed since")
-  .action((id: string, o: { confidence?: string; addSource: string[]; addTag: string[]; aliases?: string; title?: string; summary?: string; reviewBy?: string; baseRev?: string }) => {
+  .action((id: string, o: { confidence?: string; addSource: string[]; addTag: string[]; removeTag: string[]; lintIgnore?: string; aliases?: string; title?: string; summary?: string; reviewBy?: string; baseRev?: string }) => {
     try {
       const { cfg, json } = cfgFrom();
-      const r = patchMeta(cfg, { id, confidence: o.confidence, addSources: o.addSource, addTags: o.addTag, aliases: o.aliases !== undefined ? o.aliases.split(",") : undefined, title: o.title, summary: o.summary, reviewBy: o.reviewBy, baseRev: o.baseRev });
+      const r = patchMeta(cfg, { id, confidence: o.confidence, addSources: o.addSource, addTags: o.addTag, removeTags: o.removeTag, lintIgnore: o.lintIgnore !== undefined ? o.lintIgnore.split(",") : undefined, aliases: o.aliases !== undefined ? o.aliases.split(",") : undefined, title: o.title, summary: o.summary, reviewBy: o.reviewBy, baseRev: o.baseRev });
       out(json, r, () => {
         if (r.refused) { console.log(`refused: ${r.refused}`); printIssues(r.issues); return; }
         console.log(`updated ${r.id} frontmatter`);
@@ -473,7 +485,7 @@ program.command("lint [ids...]").description("validate pages (exit 1 on errors)"
 });
 
 // ---------------------------------------------------------------- sync / reindex
-program.command("sync").description("pull, push pending commits, reindex, refresh hub lists, report conflict files and broken pages").action(() => {
+program.command("sync").description("pull, push pending commits, reindex, refresh hub lists, report conflict files and broken pages (exit 1 when the remote refuses the push)").option("--report-every <days>", "also write the audit report (audit, lint, golden) when the newest one in wiki/_meta/reports is this old; `doltap schedule install --report-every` sets it for the scheduled job").action((o: { reportEvery?: string }) => {
   try {
     const { cfg, json } = cfgFrom();
     const rotated = rotateLogs(cfg);
@@ -487,10 +499,18 @@ program.command("sync").description("pull, push pending commits, reindex, refres
       } finally { db.close(); }
     });
     writeIndexMd(cfg);
+    // The weekly report, written by whichever scheduled host gets there first; a report that fails must not fail the sync.
+    let reportFile: string | null = null;
+    const every = Number(o.reportEvery ?? 0);
+    if (every > 0 && !cfg.noSync && !report.offline && !report.remoteError && reportDue(cfg, every)) {
+      try { reportFile = writeAuditReport(cfg, audit(cfg), { checks: collectChecks(cfg) }).file; } catch (e) { report.messages.push(`audit report not written: ${e instanceof Error ? e.message.split("\n")[0] : String(e)}`); }
+    }
     const conflicts = listConflictFiles(cfg);
-    out(json, { ...report, reindexed: r.indexed, removed: r.removed, total: r.total, hubListsRefreshed: hubs, brokenPages: r.broken, statsPublished: published, conflictFiles: conflicts, logsRotated: rotated }, () => {
+    if (report.remoteError) process.exitCode = 1;
+    out(json, { ...report, reportFile, reindexed: r.indexed, removed: r.removed, total: r.total, hubListsRefreshed: hubs, brokenPages: r.broken, statsPublished: published, conflictFiles: conflicts, logsRotated: rotated }, () => {
       console.log(`pulled: ${report.pulled} pushed: ${report.pushed} offline: ${report.offline} | pages: ${r.total} (reindexed ${r.indexed}, removed ${r.removed})${hubs.length ? ` | hub lists refreshed: ${hubs.join(", ")}` : ""}${published ? " | stats published" : ""}`);
       for (const n of syncNotes(report)) console.log(`note: ${n}`);
+      if (reportFile) console.log(`note: audit report written to ${reportFile}`);
       if (rotated.length) console.log(`note: rotated logs ${rotated.join(", ")}`);
       for (const b of r.broken) console.log(`BROKEN ${b.relPath}: ${b.error}`);
       if (conflicts.length) console.log(`conflict files needing manual merge:\n  ${conflicts.join("\n  ")}`);
@@ -543,17 +563,17 @@ assetsCmd
 // ---------------------------------------------------------------- audit
 program
   .command("audit")
-  .description("report unreviewed, unreferenced, lingering-draft, orphan and deprecated-but-linked pages (uses stats from all hosts); decisions/ and projects/ never age")
+  .description("report unreviewed, unreferenced, lingering-draft, often-read draft, stale-summary, hub-only, orphan and deprecated-but-linked pages (uses stats from all hosts); decisions/ and projects/ never age")
   .option("--unreferenced-days <n>", "no reads within N days (howto, patterns, reference)", "90")
   .option("--review-days <n>", "override the per-category review window for pages without review_by (reference 180, howto 365)")
   .option("--draft-days <n>", "draft created more than N days ago", "30")
-  .option("--report", "also write the report to wiki/_meta/reports/<date>.md and commit it (the weekly pass reads it)")
+  .option("--report", "also write the report, with lint and golden results, to wiki/_meta/reports/<date>.md and commit it (the weekly pass reads it)")
   .option("--keep <n>", "with --report: how many dated reports to keep", "12")
   .action((o: { unreferencedDays: string; reviewDays?: string; draftDays: string; report?: boolean; keep: string }) => {
     try {
       const { cfg, json } = cfgFrom();
       const r = audit(cfg, { unreferencedDays: Number(o.unreferencedDays), reviewDays: o.reviewDays === undefined ? null : Number(o.reviewDays), draftDays: Number(o.draftDays) });
-      const written = o.report ? writeAuditReport(cfg, r, { keep: Number(o.keep) }) : null;
+      const written = o.report ? writeAuditReport(cfg, r, { keep: Number(o.keep), checks: collectChecks(cfg) }) : null;
       out(json, written ? { ...r, reportFile: written.file, removed: written.removed, sync: written.sync } : r, () => {
         if (written) console.log(`report: ${written.file}${written.removed.length ? `  (removed ${written.removed.join(", ")})` : ""}${written.sync.messages.length ? `  ${written.sync.messages.join("; ")}` : ""}`);
         const section = (title: string, rows: { id: string; reads?: number; updated?: string; lastRead?: string | null; reviewBy?: string | null; verifiedOn?: string | null }[]) => {
@@ -564,6 +584,9 @@ program
         section("unreviewed -> re-check against sources, then doltap verify", r.unreviewed);
         section("unreferenced -> check discoverability (hub links, title, tags)", r.unreferenced.map((e) => ({ ...e, reviewBy: null, verifiedOn: null })));
         section("lingering drafts -> verify or deprecate", r.lingeringDrafts);
+        section("verification candidates -> drafts read often; verify from a session that followed them", r.verifyCandidates);
+        section("summaries behind the page -> re-read the page, rewrite the summary", r.staleSummaries.map((s) => ({ id: `${s.id}  ${s.edits} section edits since the summary` })));
+        section("linked only through a hub -> link related pages under Related", r.hubOnly.map((id) => ({ id })));
         section("orphans -> link from a hub or page", r.orphans.map((id) => ({ id })));
         section("deprecated but still linked", r.deprecatedStillLinked.map((d) => ({ id: `${d.id} <- ${d.linkedFrom.join(", ")}` })));
         section("conflict files -> merge (doltap resolve)", r.conflictFiles.map((id) => ({ id })));
@@ -642,17 +665,30 @@ program
 
 // ---------------------------------------------------------------- schedule
 const schedule = program.command("schedule").description("periodic `doltap sync` via launchd (macOS) or crontab");
-schedule.command("install").description("install the periodic sync for this wiki (launchd, Task Scheduler or crontab); re-run after a Node or doltap upgrade").option("--every <minutes>", "interval (under 60, or a multiple of 60)", "10").action((o: { every: string }) => {
+schedule.command("install").description("install the periodic sync for this wiki (launchd, Task Scheduler or crontab); re-run after a Node or doltap upgrade").option("--every <minutes>", "interval (under 60, or a multiple of 60)", "10").option("--report-every <days>", "also write the audit report (audit, lint, golden) when the newest is this many days old; set it on one always-on machine").action((o: { every: string; reportEvery?: string }) => {
   try {
     const { cfg, json } = cfgFrom();
     // Unix: launchd/cron run the `wiki` shim; Windows: schtasks runs node + the bootstrap JS entry.
     const bin = process.platform === "win32" ? windowsSchedulerEntry() : process.argv[1];
-    const r = installSchedule(cfg, bin, Number(o.every));
+    const reportEvery = o.reportEvery === undefined ? undefined : Number(o.reportEvery);
+    if (reportEvery !== undefined && !(Number.isInteger(reportEvery) && reportEvery > 0)) throw new Error(`--report-every must be a positive number of days (got ${o.reportEvery})`);
+    const r = installSchedule(cfg, bin, Number(o.every), reportEvery);
     out(json, r, () => console.log(`${r.platform}: ${r.detail}`));
   } catch (e) { fail(e); }
 });
 schedule.command("uninstall").description("remove this wiki's periodic sync job (and a pre-0.10 global one)").action(() => { try { const r = uninstallSchedule(cfgFrom().cfg); out(!!program.opts<GlobalOpts>().json, r, () => console.log(`${r.platform}: ${r.detail}`)); } catch (e) { fail(e); } });
-schedule.command("status").description("whether the periodic sync job is installed and loaded, and its interval").action(() => { try { const r = scheduleStatus(cfgFrom().cfg); out(!!program.opts<GlobalOpts>().json, r, () => console.log(`${r.platform}: ${r.installed ? "installed" : "not installed"} — ${r.detail}`)); } catch (e) { fail(e); } });
+schedule.command("status").description("whether the periodic sync job is installed and loaded, its interval, and commits it has not been able to push").action(() => {
+  try {
+    const { cfg, json } = cfgFrom();
+    const r = scheduleStatus(cfg);
+    const u = unpushed(cfg);
+    const stuck = unpushedWarning(u);
+    out(json, { ...r, unpushed: u }, () => {
+      console.log(`${r.platform}: ${r.installed ? "installed" : "not installed"} — ${r.detail}`);
+      if (stuck) console.log(`WARNING: ${stuck}`);
+    });
+  } catch (e) { fail(e); }
+});
 
 // ---------------------------------------------------------------- serve (always-on HTTP MCP)
 const serve = program.command("serve").description("always-on HTTP MCP server for remote clients (claude.ai connectors, other machines)");

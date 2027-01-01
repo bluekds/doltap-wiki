@@ -28,6 +28,8 @@ export interface WikiConfig {
   remoteTimeoutMs: number;
   /** Commit only and leave the push to a background flusher (the HTTP server). The write returns as soon as the commit is made. */
   deferPush: boolean;
+  /** Minimum hours between two `stats` commits from this host ($DOLTAP_STATS_HOURS; default a week). */
+  statsHours: number;
 }
 
 export const CATEGORIES = ["howto", "patterns", "reference", "decisions", "projects"] as const;
@@ -110,6 +112,7 @@ export interface ConfigOverrides {
   autoPullMinutes?: number;
   remoteTimeoutMs?: number;
   deferPush?: boolean;
+  statsHours?: number;
 }
 
 /** The directory under which every wiki's state lives: $DOLTAP_STATE_HOME, else the platform's state home plus `doltap`. */
@@ -219,6 +222,7 @@ export function resolveConfig(o: ConfigOverrides = {}): WikiConfig {
     autoPullMinutes: o.autoPullMinutes ?? Number(env.DOLTAP_AUTO_PULL_MINUTES ?? 10),
     remoteTimeoutMs: o.remoteTimeoutMs ?? Number(env.DOLTAP_REMOTE_TIMEOUT_MS ?? 15000),
     deferPush: o.deferPush ?? env.DOLTAP_DEFER_PUSH === "1",
+    statsHours: o.statsHours ?? Number(env.DOLTAP_STATS_HOURS ?? 168),
   };
 }
 

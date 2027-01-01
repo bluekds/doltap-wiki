@@ -3,8 +3,8 @@ import { listSymlinks, readSafe, safePath, writeSafe } from "./safe.js";
 import { dirname, join, relative } from "node:path";
 import { CATEGORIES, addDays, isCategoryHub, reviewByFrom, today, type WikiConfig } from "./config.js";
 import { WikiDb, type SearchHit } from "./db.js";
-import { assertOnBranch, commitAndPush, commitMessage, emptyReport, git, pull, rollbackWrite, type SyncReport } from "./git.js";
-import { buildLintContext, lintAssets, lintPage, type LintIssue } from "./lint.js";
+import { assertOnBranch, commitAndPush, commitMessage, emptyReport, git, pull, rollbackWrite, sectionEditsSinceSummary, type SyncReport } from "./git.js";
+import { IGNORABLE_RULES, buildLintContext, lintAssets, lintPage, type LintIssue } from "./lint.js";
 import { withWriteLock } from "./lock.js";
 import { assertContentPageId, dropSections, parsePage, readPage, relPathFromId, replaceSection, serializePage, type Page, type PageMeta } from "./page.js";
 import { getTemplate } from "./template.js";
@@ -20,6 +20,33 @@ export interface WriteResult {
   /** Set when the write was refused because similar pages exist (upsert without force). */
   similar?: SearchHit[];
   refused?: string;
+  /** After a section edit: what the rest of the page says, so the writer checks it against the new text. */
+  review?: PageReview;
+}
+
+/** The parts of a page a section edit can leave behind. */
+export interface PageReview {
+  summary: string;
+  /** The page's `##` headings in order. */
+  sections: string[];
+  /** Section edits since the summary was last written, this one included. */
+  editsSinceSummary: number;
+  note: string;
+}
+
+/** Section edits after which the summary is called out as probably stale. */
+export const SUMMARY_LAG_EDITS = 3;
+
+function reviewAfterPatch(cfg: WikiConfig, page: Page, section: string): PageReview {
+  const edits = sectionEditsSinceSummary(cfg, page.id).get(page.id) ?? 0;
+  const others = page.sections.filter((s) => s.level === 2 && s.heading.toLowerCase() !== section.toLowerCase()).map((s) => s.heading);
+  const lag = edits >= SUMMARY_LAG_EDITS ? ` The summary has not changed in ${edits} section edits: rewrite it now (wiki_set_meta summary / doltap meta --summary) unless it still says what the page says.` : "";
+  return {
+    summary: page.meta.summary,
+    sections: page.sections.filter((s) => s.level === 2).map((s) => s.heading),
+    editsSinceSummary: edits,
+    note: `You changed "${section}" only. Check the summary${others.length ? ` and the other sections (${others.join(", ")})` : ""} against what you wrote: if one now says something different (a status, a version, a step), patch it in this session.${lag}`,
+  };
 }
 
 export interface UpsertInput {
@@ -326,7 +353,7 @@ export function patchSection(cfg: WikiConfig, input: PatchInput): WriteResult {
     const issues = lintOne(cfg, db, next).filter((i) => i.rule !== "orphan");
     if (introducedErrors(lintBefore(cfg, db, page), issues).length) return { id: input.id, path: page.relPath, created: false, issues, sync, refused: "lint errors" };
     commitPage(cfg, db, page, raw, { message: commitMessage(cfg, "update", input.id, `section: ${input.section}`), sync });
-    return { id: input.id, path: page.relPath, created: false, issues, sync, rev: next.rev };
+    return { id: input.id, path: page.relPath, created: false, issues, sync, rev: next.rev, review: reviewAfterPatch(cfg, next, input.section) };
   } finally {
     db.close();
   }
@@ -338,6 +365,10 @@ export interface MetaPatch {
   confidence?: string;
   addSources?: string[];
   addTags?: string[];
+  /** Tags to take off the page; a page keeps at least one. */
+  removeTags?: string[];
+  /** Replace the page's `lint_ignore` list (warnings from IGNORABLE_RULES only); an empty list removes it. */
+  lintIgnore?: string[];
   title?: string;
   summary?: string;
   baseRev?: string;
@@ -369,13 +400,25 @@ export function patchMeta(cfg: WikiConfig, input: MetaPatch): WriteResult {
     if (input.summary) meta.summary = input.summary;
     if (input.addSources?.length) meta.sources = [...new Set([...meta.sources, ...input.addSources])];
     if (input.addTags?.length) meta.tags = [...new Set([...meta.tags, ...input.addTags])];
+    if (input.removeTags?.length) {
+      const absent = input.removeTags.filter((t) => !meta.tags.includes(t));
+      if (absent.length) throw new Error(`${input.id} does not have tag ${absent.map((t) => `"${t}"`).join(", ")} (tags: ${meta.tags.join(", ")})`);
+      meta.tags = meta.tags.filter((t) => !input.removeTags!.includes(t));
+      if (!meta.tags.length) throw new Error(`refusing to remove the last tag of ${input.id}; add the replacement in the same call (add_tags / --add-tag)`);
+    }
+    if (input.lintIgnore !== undefined) {
+      const rules = [...new Set(input.lintIgnore.map((r) => r.trim()).filter(Boolean))];
+      const bad = rules.filter((r) => !(IGNORABLE_RULES as readonly string[]).includes(r));
+      if (bad.length) throw new Error(`${bad.join(", ")} cannot be ignored; only these warnings can: ${IGNORABLE_RULES.join(", ")}`);
+      meta.lint_ignore = rules.length ? rules : undefined;
+    }
     if (input.aliases !== undefined) meta.aliases = cleanAliases(input.aliases);
     if (input.reviewBy !== undefined) meta.review_by = reviewByFrom(input.reviewBy, meta.updated) ?? undefined;
     const raw = serializePage(meta, page.body);
     const next = parsePage(cfg, page.relPath, raw);
     const issues = lintOne(cfg, db, next).filter((i) => i.rule !== "orphan");
     if (introducedErrors(lintBefore(cfg, db, page), issues).length) return { id: input.id, path: page.relPath, created: false, issues, sync, refused: "lint errors" };
-    const hubs = commitPage(cfg, db, page, raw, { hubs: true, message: commitMessage(cfg, "update", input.id, `meta: ${Object.keys(input).filter((k) => k !== "id" && k !== "baseRev" && input[k as keyof MetaPatch] !== undefined).join(", ")}`), sync });
+    const hubs = commitPage(cfg, db, page, raw, { hubs: true, message: commitMessage(cfg, "update", input.id, `meta: ${Object.keys(input).filter((k) => k !== "id" && k !== "baseRev" && input[k as keyof MetaPatch] !== undefined && !(k !== "aliases" && k !== "lintIgnore" && Array.isArray(input[k as keyof MetaPatch]) && !(input[k as keyof MetaPatch] as unknown[]).length)).join(", ")}`), sync });
     return { id: input.id, path: page.relPath, created: false, issues, sync, rev: revAfterHubs(cfg, input.id, next, hubs) };
   } finally {
     db.close();
@@ -482,6 +525,8 @@ export function verifyPage(cfg: WikiConfig, input: VerifyInput): WriteResult {
       if (page.meta.confidence === "deprecated") return refuse(`${input.id} is deprecated; nothing to verify`);
       const reverify = page.meta.confidence === "verified";
       if (!reverify) {
+        // Without a session id the record cannot show that the verifier is not the author.
+        if (!cfg.session) return refuse(`refusing to promote ${input.id} without a session id: a verification must come from a session other than the author's, and this one is anonymous. Set DOLTAP_SESSION (or pass --session <id>) to a name for the session that followed the page`);
         if (cfg.session && authoringSessions(cfg, page.relPath).has(cfg.session)) return refuse(`refusing self-promotion: ${input.id} was written in this same session (${cfg.session}); another session or machine must follow the page first`);
       }
       const now = today();
